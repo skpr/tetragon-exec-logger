@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"log/slog"
 	"net"
@@ -28,6 +27,9 @@ type Options struct {
 	Addr           string
 	ConfigFile     string
 	ConnectTimeout time.Duration
+
+	ReconnectMinBackoff time.Duration
+	ReconnectMaxBackoff time.Duration
 }
 
 // waitForAddr blocks until the TCP addr is reachable or ctx is done.
@@ -129,42 +131,19 @@ func main() {
 				},
 			}
 
-			stream, err := client.GetEvents(ctx, req)
-			if err != nil {
-				return fmt.Errorf("failed to get event stream: %w", err)
-			}
-
 			config, err := rules.LoadConfigFromFile(o.ConfigFile)
 			if err != nil {
 				return fmt.Errorf("failed to load config: %w", err)
 			}
 
-			for {
-				ev, err := stream.Recv()
-				if err == io.EOF {
-					logger.Info("stream closed by server")
-					return nil
-				}
-
-				if err != nil {
-					select {
-					case <-ctx.Done():
-						logger.Info("stopping", "error", ctx.Err())
-						return nil
-					default:
-					}
-
-					logger.Error("stream recv", "error", err)
-					continue
-				}
-
+			streamEvents(ctx, logger, client, req, Backoff{Min: o.ReconnectMinBackoff, Max: o.ReconnectMaxBackoff}, func(ev *tetragon.GetEventsResponse) {
 				pe := ev.GetProcessExec()
 				if pe == nil {
-					continue
+					return
 				}
 
 				if !config.Rules.MatchProcessExec(pe) {
-					continue
+					return
 				}
 
 				logEvent := LogEvent{
@@ -180,17 +159,21 @@ func main() {
 				b, err := json.Marshal(&logEvent)
 				if err != nil {
 					logger.Error("failed to marshal event", "error", err)
-					continue
+					return
 				}
 
 				fmt.Println(string(b))
-			}
+			})
+
+			return nil
 		},
 	}
 
 	cmd.PersistentFlags().StringVar(&o.Addr, "addr", env.String("SKPR_TETRAGON_EXEC_LOGGER_ADDR", "127.0.0.1:54321"), "Tetragon gRPC address host:port")
 	cmd.PersistentFlags().StringVar(&o.ConfigFile, "config-file", env.String("SKPR_TETRAGON_EXEC_LOGGER_CONFIG_FILE", "/etc/tetragon-exec-logger/config.yaml"), "Path to the config file")
 	cmd.PersistentFlags().DurationVar(&o.ConnectTimeout, "connect-timeout", env.Duration("SKPR_TETRAGON_EXEC_LOGGER_CONNECT_TIMEOUT", 30*time.Second), "Max time to wait for addr to open and gRPC to become ready")
+	cmd.PersistentFlags().DurationVar(&o.ReconnectMinBackoff, "reconnect-min-backoff", env.Duration("SKPR_TETRAGON_EXEC_LOGGER_RECONNECT_MIN_BACKOFF", time.Second), "Initial wait before reopening a failed event stream")
+	cmd.PersistentFlags().DurationVar(&o.ReconnectMaxBackoff, "reconnect-max-backoff", env.Duration("SKPR_TETRAGON_EXEC_LOGGER_RECONNECT_MAX_BACKOFF", 30*time.Second), "Max wait between attempts to reopen a failed event stream")
 
 	if err := cmd.Execute(); err != nil {
 		panic(err)
