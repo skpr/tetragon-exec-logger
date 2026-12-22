@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -146,15 +148,7 @@ func main() {
 					return
 				}
 
-				logEvent := LogEvent{
-					Timestamp: ev.GetTime().AsTime(),
-					Node:      ev.GetNodeName(),
-					Namespace: pe.GetProcess().GetPod().GetNamespace(),
-					Pod:       pe.GetProcess().GetPod().GetName(),
-					Container: pe.GetProcess().GetPod().GetContainer().GetName(),
-					Binary:    pe.GetProcess().GetBinary(),
-					Arguments: fmt.Sprintf("%v", pe.GetProcess().GetArguments()),
-				}
+				logEvent := newLogEvent(ev)
 
 				b, err := json.Marshal(&logEvent)
 				if err != nil {
@@ -189,4 +183,25 @@ type LogEvent struct {
 	Container string    `json:"container"`
 	Binary    string    `json:"binary"`
 	Arguments string    `json:"arguments"`
+	// Set when the process was already running when Tetragon started, so it was not executed just now.
+	Existing bool `json:"existing,omitempty"`
+}
+
+// flagProcFS is set by Tetragon on processes which it found in /proc when it started.
+const flagProcFS = "procFS"
+
+// newLogEvent converts a process exec event from Tetragon to our log format.
+func newLogEvent(ev *tetragon.GetEventsResponse) LogEvent {
+	process := ev.GetProcessExec().GetProcess()
+
+	return LogEvent{
+		Timestamp: ev.GetTime().AsTime(),
+		Node:      ev.GetNodeName(),
+		Namespace: process.GetPod().GetNamespace(),
+		Pod:       process.GetPod().GetName(),
+		Container: process.GetPod().GetContainer().GetName(),
+		Binary:    process.GetBinary(),
+		Arguments: process.GetArguments(),
+		Existing:  slices.Contains(strings.Fields(process.GetFlags()), flagProcFS),
+	}
 }

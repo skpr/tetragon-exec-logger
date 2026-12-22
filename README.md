@@ -18,3 +18,9 @@ rules:
     excludeBinaries:
       - /usr/sbin/nginx
 ```
+
+## Existing processes
+
+Tetragon sends an event for every process which is already running when it starts.
+These are logged with `"existing": true`, so they can be told apart from commands which were just executed.
+The field is left out of all other events.
